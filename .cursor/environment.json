@@ -1,0 +1,10 @@
+{
+  "name": "AgentKMS",
+  "install": "bash .cursor/install.sh",
+  "terminals": [
+    {
+      "name": "agentkms-dev-server",
+      "command": "./agentkms serve"
+    }
+  ]
+}

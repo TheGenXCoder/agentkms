@@ -28,6 +28,14 @@ import (
 	"golang.org/x/crypto/hkdf"
 )
 
+const maxDEKFileBytes = 4096
+
+func zeroBytes(b []byte) {
+	for i := range b {
+		b[i] = 0
+	}
+}
+
 // SealedKV implements KVReader and KVWriter backed by an AES-256-GCM encrypted
 // file keyed by an in-memory 32-byte DEK.
 type SealedKV struct {
@@ -63,15 +71,21 @@ func NewSealedKV(secretsPath string, dek []byte) (*SealedKV, error) {
 // $CREDENTIALS_DIRECTORY/cache-dek tmpfs file), constructs a SealedKV, and
 // zeroes the temporary buffer before returning.
 func NewSealedKVFromFile(secretsPath, dekPath string) (*SealedKV, error) {
-	raw, err := os.ReadFile(dekPath)
+	f, err := os.Open(dekPath)
 	if err != nil {
 		return nil, fmt.Errorf("sealed_kv: reading DEK file %q: %w", dekPath, err)
 	}
-	defer func() {
-		for i := range raw {
-			raw[i] = 0
-		}
-	}()
+	defer f.Close()
+
+	raw, err := io.ReadAll(io.LimitReader(f, maxDEKFileBytes+1))
+	if err != nil {
+		zeroBytes(raw)
+		return nil, fmt.Errorf("sealed_kv: reading DEK file %q: %w", dekPath, err)
+	}
+	defer zeroBytes(raw)
+	if len(raw) > maxDEKFileBytes {
+		return nil, fmt.Errorf("sealed_kv: DEK file %q exceeds %d bytes", dekPath, maxDEKFileBytes)
+	}
 	return NewSealedKV(secretsPath, raw)
 }
 
@@ -79,9 +93,7 @@ func NewSealedKVFromFile(secretsPath, dekPath string) (*SealedKV, error) {
 func (s *SealedKV) Close() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for i := range s.key {
-		s.key[i] = 0
-	}
+	zeroBytes(s.key)
 	s.key = nil
 }
 
@@ -164,8 +176,10 @@ func (s *SealedKV) loadAllLocked() (map[string]map[string]string, error) {
 	if len(s.key) != 32 {
 		return nil, errors.New("sealed_kv: store is closed")
 	}
-	if _, err := os.Stat(s.secretsPath); os.IsNotExist(err) {
+	if _, err := os.Stat(s.secretsPath); errors.Is(err, os.ErrNotExist) {
 		return nil, errFileNotFound
+	} else if err != nil {
+		return nil, fmt.Errorf("sealed_kv: stat %q: %w", s.secretsPath, err)
 	}
 	ciphertext, err := os.ReadFile(s.secretsPath)
 	if err != nil {
@@ -175,6 +189,8 @@ func (s *SealedKV) loadAllLocked() (map[string]map[string]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("sealed_kv: decryption failed (wrong DEK or corrupted file): %w", err)
 	}
+	defer zeroBytes(plaintext)
+
 	var all map[string]map[string]string
 	if err := json.Unmarshal(plaintext, &all); err != nil {
 		return nil, fmt.Errorf("sealed_kv: parsing decrypted data: %w", err)
@@ -193,6 +209,8 @@ func (s *SealedKV) saveAllLocked(all map[string]map[string]string) error {
 	if err != nil {
 		return fmt.Errorf("sealed_kv: marshalling: %w", err)
 	}
+	defer zeroBytes(plaintext)
+
 	ciphertext, err := aesgcmEncrypt(s.key, plaintext)
 	if err != nil {
 		return fmt.Errorf("sealed_kv: encryption failed: %w", err)

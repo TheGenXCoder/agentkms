@@ -50,3 +50,6 @@ grok.txt
 
 # Plugin binaries built by deploy-oss-plugins.sh (cmd/ entry points)
 /cmd/*/agentkms-plugin-*
+
+# Unified CLI binary built at repo root by `go build -o agentkms ./cmd/agentkms`
+/agentkms
